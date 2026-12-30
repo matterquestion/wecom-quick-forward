@@ -183,13 +183,26 @@ namespace WeComQuickForward {
             RegexOptions.IgnoreCase | RegexOptions.Compiled
         );
         private static readonly Regex WinFilePathRegex = new Regex(
-            @"[A-Za-z]:[\\/][^<>:""|?*\x00-\x1f\r\n]{2,260}?\.(?:png|jpe?g|gif|webp|bmp|svg|pdf|txt|log|json|xlsx?|docx?|pptx?|csv|zip|7z)",
+            @"[A-Za-z]:[\\/][^<>:""|?*\x00-\x1f\r\n]{2,260}?\.(?:png|jpe?g|gif|webp|bmp|svg|heic|heif|ico|mp4|mov|mkv|avi|webm|wmv|flv|m4v|mp3|wav|m4a|aac|ogg|opus|flac|amr|pdf|docx?|xlsx?|pptx?|odt|odp|ods|csv|tsv|txt|log|jsonl?|xml|yaml|yml|ini|conf|cfg|md|html?|css|js|ts|jsx|tsx|java|kt|groovy|py|go|rs|cpp|cc|cxx|hpp|c|h|cs|lua|sql|proto|sh|bat|ps1|cmd|zip|rar|7z|tar|gz|tgz|bz2|xz|apk|ipa|exe|msi|dmg|eml|msg)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled
+        );
+        private static readonly Regex GenericWinPathRegex = new Regex(
+            @"[A-Za-z]:[\\/][^<>:""|?*\x00-\x1f\r\n]{2,260}?\.[A-Za-z0-9]{1,10}",
+            RegexOptions.Compiled
         );
         private static readonly Regex DataUriRegex = new Regex(
             @"^data:image/([a-zA-Z0-9+.-]+);base64,(.+)$",
             RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled
         );
+        private static readonly Regex FileTagNameRegex = new Regex(
+            @"\[文件[:：]\s*([^\]\r\n]+?)\]",
+            RegexOptions.Compiled
+        );
+        private static readonly Regex WxWorkCacheRootRegex = new Regex(
+            @"([A-Za-z]:[\\/][^<>:""|?*\x00-\x1f\r\n]*?[\\/]WXWork[\\/][^\\/]+[\\/]Cache)[\\/]",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled
+        );
+        private const long MAX_COPY_BYTES = 20L * 1024L * 1024L;
 
         private static byte[] GetRawClipboardFormatBytes(string formatName) {
             uint fmt = RegisterClipboardFormat(formatName);
@@ -270,8 +283,34 @@ namespace WeComQuickForward {
                    low.Contains(@"\appdata\roaming\tencent\");
         }
 
+        private static string ResolveExistingPathWithTrim(string candidate) {
+            if (string.IsNullOrWhiteSpace(candidate)) return null;
+            string s = candidate.Trim();
+            if (File.Exists(s)) return s;
+            // In binary protobuf payloads like "WeWork Message", a tag byte (e.g. 'J') can immediately follow the extension.
+            int dot = s.LastIndexOf('.');
+            if (dot > 0) {
+                for (int trim = 1; trim <= 4 && (s.Length - trim) > (dot + 1); trim++) {
+                    string sub = s.Substring(0, s.Length - trim);
+                    if (File.Exists(sub)) return sub;
+                }
+            }
+            return null;
+        }
+
         private static string PersistFileToAttachments(string srcPath, string attachDir, bool forceCopy) {
-            if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath)) return null;
+            if (string.IsNullOrWhiteSpace(srcPath)) return null;
+            if (Directory.Exists(srcPath)) return srcPath;
+            if (!File.Exists(srcPath)) return null;
+
+            // Avoid blocking the UI thread or duplicating large videos/archives (> 20 MB); reference in-place.
+            try {
+                FileInfo fi = new FileInfo(srcPath);
+                if (fi.Length > MAX_COPY_BYTES) {
+                    return srcPath;
+                }
+            } catch { }
+
             if (!forceCopy && !IsTransientCachePath(srcPath)) {
                 return srcPath;
             }
@@ -338,15 +377,22 @@ namespace WeComQuickForward {
 
                     string utf8 = Encoding.UTF8.GetString(rawBytes);
                     foreach (Match m in FilePathAttrRegex.Matches(utf8)) {
-                        string fp = WebUtility.HtmlDecode(m.Groups[1].Value.Trim());
-                        if (File.Exists(fp)) {
+                        string fp = ResolveExistingPathWithTrim(WebUtility.HtmlDecode(m.Groups[1].Value.Trim()));
+                        if (fp != null) {
                             string saved = PersistFileToAttachments(fp, attachDir, true);
                             AddUnique(outFiles, saved);
                         }
                     }
                     foreach (Match m in WinFilePathRegex.Matches(utf8)) {
-                        string fp = m.Value.Trim();
-                        if (File.Exists(fp)) {
+                        string fp = ResolveExistingPathWithTrim(m.Value.Trim());
+                        if (fp != null) {
+                            string saved = PersistFileToAttachments(fp, attachDir, true);
+                            AddUnique(outFiles, saved);
+                        }
+                    }
+                    foreach (Match m in GenericWinPathRegex.Matches(utf8)) {
+                        string fp = ResolveExistingPathWithTrim(m.Value.Trim());
+                        if (fp != null) {
                             string saved = PersistFileToAttachments(fp, attachDir, true);
                             AddUnique(outFiles, saved);
                         }
@@ -378,6 +424,145 @@ namespace WeComQuickForward {
                 if (string.Equals(existing, item, StringComparison.OrdinalIgnoreCase)) return;
             }
             list.Add(item);
+        }
+
+        private static List<string> DiscoverWeComFileSearchDirs(byte[] rawBytes, List<string> existingFiles) {
+            List<string> dirs = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Action<string> addDir = (d) => {
+                if (!string.IsNullOrWhiteSpace(d) && Directory.Exists(d) && seen.Add(d)) {
+                    dirs.Add(d);
+                }
+            };
+
+            DateTime now = DateTime.Now;
+            string ymCur = now.ToString("yyyy-MM");
+            string ymPrev = now.AddMonths(-1).ToString("yyyy-MM");
+
+            Action<string> addWxCacheRoot = (cacheRoot) => {
+                if (string.IsNullOrWhiteSpace(cacheRoot)) return;
+                string fileRoot = Path.Combine(cacheRoot, "File");
+                addDir(Path.Combine(fileRoot, ymCur));
+                addDir(Path.Combine(fileRoot, ymPrev));
+                addDir(fileRoot);
+                string vidRoot = Path.Combine(cacheRoot, "Video");
+                addDir(Path.Combine(vidRoot, ymCur));
+                addDir(Path.Combine(vidRoot, ymPrev));
+                string zipRoot = Path.Combine(cacheRoot, "Zip");
+                addDir(Path.Combine(zipRoot, ymCur));
+                addDir(zipRoot);
+            };
+
+            // 1. Discover exact WXWork\<uid>\Cache root from rawBytes or already-extracted paths
+            if (rawBytes != null && rawBytes.Length > 0) {
+                try {
+                    string utf8 = Encoding.UTF8.GetString(rawBytes);
+                    foreach (Match m in WxWorkCacheRootRegex.Matches(utf8)) {
+                        addWxCacheRoot(m.Groups[1].Value.Replace('/', '\\'));
+                    }
+                } catch { }
+            }
+            if (existingFiles != null) {
+                foreach (string f in existingFiles) {
+                    if (string.IsNullOrEmpty(f)) continue;
+                    Match m = WxWorkCacheRootRegex.Match(f);
+                    if (m.Success) addWxCacheRoot(m.Groups[1].Value.Replace('/', '\\'));
+                }
+            }
+
+            // 2. Scan standard WXWork locations (Documents\WXWork and top-level <Drive>:\WXWork)
+            List<string> wxBases = new List<string>();
+            try { wxBases.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WXWork")); } catch { }
+            foreach (string drive in new[] { "D:\\WXWork", "C:\\WXWork", "E:\\WXWork" }) {
+                wxBases.Add(drive);
+            }
+            foreach (string wxBase in wxBases) {
+                try {
+                    if (!Directory.Exists(wxBase)) continue;
+                    foreach (string sub in Directory.GetDirectories(wxBase)) {
+                        string cacheDir = Path.Combine(sub, "Cache");
+                        if (Directory.Exists(cacheDir)) addWxCacheRoot(cacheDir);
+                    }
+                } catch { }
+            }
+
+            // 3. Common user directories for self-sent files (Desktop & Downloads)
+            try { addDir(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)); } catch { }
+            try {
+                string userProf = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(userProf)) addDir(Path.Combine(userProf, "Downloads"));
+            } catch { }
+
+            return dirs;
+        }
+
+        public static List<string> ResolveNamedWeComFiles(string plainText, byte[] rawBytes, List<string> existingFiles, string attachDir, out List<string> missingNames) {
+            List<string> resolved = new List<string>();
+            missingNames = new List<string>();
+            if (string.IsNullOrWhiteSpace(plainText)) return resolved;
+
+            MatchCollection matches = FileTagNameRegex.Matches(plainText);
+            if (matches.Count == 0) return resolved;
+
+            HashSet<string> alreadyHaveNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (existingFiles != null) {
+                foreach (string ef in existingFiles) {
+                    if (!string.IsNullOrEmpty(ef)) alreadyHaveNames.Add(Path.GetFileName(ef));
+                }
+            }
+
+            List<string> searchDirs = DiscoverWeComFileSearchDirs(rawBytes, existingFiles);
+            HashSet<string> processedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (Match m in matches) {
+                string fname = m.Groups[1].Value.Trim();
+                if (string.IsNullOrEmpty(fname) || !processedNames.Add(fname)) continue;
+                if (alreadyHaveNames.Contains(fname)) continue;
+
+                // Direct check if filename already looks like a full path
+                if (File.Exists(fname)) {
+                    string savedDirect = PersistFileToAttachments(fname, attachDir, false);
+                    AddUnique(resolved, savedDirect);
+                    continue;
+                }
+
+                string foundPath = null;
+                DateTime bestTime = DateTime.MinValue;
+                foreach (string dir in searchDirs) {
+                    try {
+                        string direct = Path.Combine(dir, fname);
+                        if (File.Exists(direct)) {
+                            DateTime mt = File.GetLastWriteTimeUtc(direct);
+                            if (foundPath == null || mt > bestTime) {
+                                foundPath = direct;
+                                bestTime = mt;
+                            }
+                            continue;
+                        }
+                        // Check one level of subdirectories inside Cache\File\YYYY-MM\<hash>\<fname>
+                        if (dir.IndexOf("\\WXWork\\", StringComparison.OrdinalIgnoreCase) >= 0) {
+                            foreach (string sub in Directory.GetDirectories(dir)) {
+                                string nested = Path.Combine(sub, fname);
+                                if (File.Exists(nested)) {
+                                    DateTime mt = File.GetLastWriteTimeUtc(nested);
+                                    if (foundPath == null || mt > bestTime) {
+                                        foundPath = nested;
+                                        bestTime = mt;
+                                    }
+                                }
+                            }
+                        }
+                    } catch { }
+                }
+
+                if (foundPath != null) {
+                    string saved = PersistFileToAttachments(foundPath, attachDir, false);
+                    AddUnique(resolved, saved);
+                } else {
+                    missingNames.Add(fname);
+                }
+            }
+            return resolved;
         }
 
         public static ClipboardSnapshot Capture(string attachDir) {
@@ -431,7 +616,17 @@ namespace WeComQuickForward {
                     }
 
                     // 2b. WeCom native binary/RichEdit formats ("WeWork Message" / "WeChat_RichEdit_Format")
+                    byte[] weWorkBytes = GetRawClipboardFormatBytes("WeWork Message");
                     ExtractPathsFromCustomWeComFormats(attachDir, snap.Files);
+
+                    // 2c. Resolve "[文件: filename.ext]" references in WeCom multi-message text
+                    if (!string.IsNullOrWhiteSpace(snap.Text)) {
+                        List<string> missingNames;
+                        List<string> namedFiles = ResolveNamedWeComFiles(snap.Text, weWorkBytes, snap.Files, attachDir, out missingNames);
+                        foreach (string nf in namedFiles) {
+                            AddUnique(snap.Files, nf);
+                        }
+                    }
 
                     // 3. Direct clipboard image / screenshot (or raw PNG stream)
                     if (Clipboard.ContainsImage()) {
@@ -452,13 +647,13 @@ namespace WeComQuickForward {
                         }
                     }
 
-                    // 4. File drop list (copied files/images from WeCom or Explorer)
+                    // 4. File drop list (copied files/videos/folders from WeCom or Explorer)
                     if (Clipboard.ContainsFileDropList()) {
                         var dropList = Clipboard.GetFileDropList();
                         if (dropList != null) {
                             foreach (string f in dropList) {
                                 try {
-                                    if (File.Exists(f)) {
+                                    if (File.Exists(f) || Directory.Exists(f)) {
                                         string saved = PersistFileToAttachments(f, attachDir, false);
                                         AddUnique(snap.Files, saved);
                                     }
@@ -513,21 +708,67 @@ namespace WeComQuickForward {
             try {
                 string utf8 = Encoding.UTF8.GetString(rawBytes);
                 foreach (Match m in FilePathAttrRegex.Matches(utf8)) {
-                    string fp = WebUtility.HtmlDecode(m.Groups[1].Value.Trim());
-                    if (File.Exists(fp)) {
+                    string fp = ResolveExistingPathWithTrim(WebUtility.HtmlDecode(m.Groups[1].Value.Trim()));
+                    if (fp != null) {
                         string saved = PersistFileToAttachments(fp, attachDir, true);
                         AddUnique(results, saved);
                     }
                 }
                 foreach (Match m in WinFilePathRegex.Matches(utf8)) {
-                    string fp = m.Value.Trim();
-                    if (File.Exists(fp)) {
+                    string fp = ResolveExistingPathWithTrim(m.Value.Trim());
+                    if (fp != null) {
+                        string saved = PersistFileToAttachments(fp, attachDir, true);
+                        AddUnique(results, saved);
+                    }
+                }
+                foreach (Match m in GenericWinPathRegex.Matches(utf8)) {
+                    string fp = ResolveExistingPathWithTrim(m.Value.Trim());
+                    if (fp != null) {
                         string saved = PersistFileToAttachments(fp, attachDir, true);
                         AddUnique(results, saved);
                     }
                 }
             } catch { }
             return results;
+        }
+
+        public static List<string> ExtractPathsFromUriList(string uriListText, string attachDir) {
+            List<string> results = new List<string>();
+            if (string.IsNullOrWhiteSpace(uriListText)) return results;
+            string[] lines = uriListText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string raw in lines) {
+                string s = raw.Trim();
+                if (string.IsNullOrEmpty(s) || s.StartsWith("#")) continue;
+                try {
+                    string localPath = s;
+                    if (s.StartsWith("file://", StringComparison.OrdinalIgnoreCase)) {
+                        try { localPath = new Uri(s).LocalPath; }
+                        catch { localPath = Uri.UnescapeDataString(s.Substring(7)).TrimStart('/').Replace('/', '\\'); }
+                    }
+                    if (File.Exists(localPath) || Directory.Exists(localPath)) {
+                        string saved = PersistFileToAttachments(localPath, attachDir, false);
+                        AddUnique(results, saved);
+                    }
+                } catch { }
+            }
+            return results;
+        }
+
+        public static bool LooksLikeUndownloadedWeComMedia(byte[] rawBytes, string plainText) {
+            if (!string.IsNullOrWhiteSpace(plainText)) {
+                string t = plainText.Trim();
+                if (t.Contains("[视频]") || t.Contains("[文件]") || t.Contains("[语音]")) return true;
+            }
+            if (rawBytes != null && rawBytes.Length > 0) {
+                try {
+                    string utf8 = Encoding.UTF8.GetString(rawBytes);
+                    if (utf8.Contains("\\Cache\\File\\") || utf8.Contains("\\Cache\\Video\\") || utf8.Contains("\\Cache\\Voice\\") ||
+                        utf8.Contains("/Cache/File/") || utf8.Contains("/Cache/Video/") || utf8.Contains("/Cache/Voice/")) {
+                        return true;
+                    }
+                } catch { }
+            }
+            return false;
         }
 
         public static ClipboardSnapshot ExtractFromHtmlAndText(string html, string plainText, string attachDir) {
@@ -564,6 +805,117 @@ namespace WeComQuickForward {
                 }
             }
             return snap;
+        }
+    }
+
+    public static class WeComMessageCleaner {
+        // Matches WeCom multi-message header lines like:
+        //   "alice(示例用户) 12/30 16:39:27"
+        //   "张三 2026-12-30 15:21:31"
+        //   "张三 昨天 15:21"
+        //   "张三 15:21:31"
+        private static readonly Regex HeaderRegex = new Regex(
+            @"^(?!\[)(?!\d{4}[-/]\d{1,2}[-/]\d{1,2}\b)(?!\d{1,2}:\d{2}\b)(?<sender>[^，。！？；：,!?\t\r\n]{1,48}?)\s+(?:(?:(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}|昨天|前天)\s+)?(?<time>\d{1,2}:\d{2}(?::\d{2})?)[:：]?\s*$",
+            RegexOptions.Compiled
+        );
+
+        private static string TryMatchSender(string line) {
+            if (string.IsNullOrWhiteSpace(line)) return null;
+            string trimmed = line.Trim();
+            Match m = HeaderRegex.Match(trimmed);
+            if (!m.Success) return null;
+            string sender = m.Groups["sender"].Value.Trim();
+            if (string.IsNullOrEmpty(sender)) return null;
+            // Reject obvious prose/code lines that just happen to end in HH:mm
+            if (sender.Contains("=") || sender.Contains("http://") || sender.Contains("https://")) return null;
+            return sender;
+        }
+
+        private static bool[] DetectHeaderLines(string[] lines) {
+            bool[] isHeader = new bool[lines.Length];
+            for (int i = 0; i < lines.Length; i++) {
+                string sender = TryMatchSender(lines[i]);
+                if (sender == null) continue;
+
+                // Must be at start of text, after a blank line, after a '---' divider, or right after a non-header body line.
+                bool prevIsHeader = (i > 0 && isHeader[i - 1]);
+                if (prevIsHeader) continue;
+
+                // Must have at least one non-empty body line immediately following before next blank line or end.
+                bool hasNextBody = (i + 1 < lines.Length && !string.IsNullOrWhiteSpace(lines[i + 1]) && lines[i + 1].Trim() != "---");
+                if (!hasNextBody) continue;
+
+                // Extra safety when there's no date token (only HH:mm): require start-of-block (prev empty or start) and short sender.
+                bool hasDate = Regex.IsMatch(lines[i].Trim(), @"(?:(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}|昨天|前天)\s+\d{1,2}:\d{2}");
+                if (!hasDate) {
+                    bool atBlockStart = (i == 0 || string.IsNullOrWhiteSpace(lines[i - 1]) || lines[i - 1].Trim() == "---");
+                    if (!atBlockStart || sender.Length > 24) continue;
+                }
+
+                isHeader[i] = true;
+            }
+            return isHeader;
+        }
+
+        public static string CollapseConsecutiveSenders(string text) {
+            if (string.IsNullOrWhiteSpace(text)) return text ?? "";
+            string norm = text.Replace("\r\n", "\n").Replace("\r", "\n");
+            string[] lines = norm.Split('\n');
+            bool[] isHeader = DetectHeaderLines(lines);
+
+            int headerCount = 0;
+            foreach (bool b in isHeader) if (b) headerCount++;
+            if (headerCount < 2) return norm;
+
+            List<string> result = new List<string>(lines.Length);
+            string lastSender = null;
+
+            for (int i = 0; i < lines.Length; i++) {
+                string trimmed = lines[i].Trim();
+                if (trimmed == "---") {
+                    lastSender = null;
+                    result.Add(lines[i]);
+                    continue;
+                }
+                if (isHeader[i]) {
+                    string sender = TryMatchSender(lines[i]);
+                    if (lastSender != null && string.Equals(sender, lastSender, StringComparison.OrdinalIgnoreCase)) {
+                        // Collapse redundant blank lines right before the skipped duplicate sender header
+                        while (result.Count > 0 && string.IsNullOrWhiteSpace(result[result.Count - 1])) {
+                            result.RemoveAt(result.Count - 1);
+                        }
+                        continue;
+                    }
+                    lastSender = sender;
+                    result.Add(lines[i]);
+                } else {
+                    result.Add(lines[i]);
+                }
+            }
+            return string.Join("\n", result).TrimEnd();
+        }
+
+        public static string StripAllSenders(string text, out int removedCount) {
+            removedCount = 0;
+            if (string.IsNullOrWhiteSpace(text)) return text ?? "";
+            string norm = text.Replace("\r\n", "\n").Replace("\r", "\n");
+            string[] lines = norm.Split('\n');
+            bool[] isHeader = DetectHeaderLines(lines);
+
+            List<string> result = new List<string>(lines.Length);
+            for (int i = 0; i < lines.Length; i++) {
+                if (isHeader[i]) {
+                    removedCount++;
+                    continue;
+                }
+                result.Add(lines[i]);
+            }
+            if (removedCount == 0) return norm;
+
+            // Normalize excessive consecutive blank lines left after removing headers
+            string joined = string.Join("\n", result);
+            joined = Regex.Replace(joined, @"\n{3,}", "\n\n").Trim();
+            return joined;
         }
     }
 
@@ -672,6 +1024,42 @@ namespace WeComQuickForward {
 
         [DllImport("kernel32.dll")]
         private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetClipboardOwner();
+
+        [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern uint RegisterClipboardFormat(string lpszFormat);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsClipboardFormatAvailable(uint format);
+
+        private static bool IsWeComWindow(IntPtr hwnd) {
+            if (hwnd == IntPtr.Zero) return false;
+            try {
+                uint pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) return false;
+                using (Process p = Process.GetProcessById((int)pid)) {
+                    string name = (p.ProcessName ?? "").ToLowerInvariant();
+                    return name.StartsWith("wxwork") || name.StartsWith("wework");
+                }
+            } catch {
+                return false;
+            }
+        }
+
+        public static bool IsClipboardFromWeCom() {
+            try {
+                if (IsWeComWindow(GetClipboardOwner())) return true;
+                if (IsWeComWindow(GetForegroundWindow())) return true;
+                uint fmtWeWork = RegisterClipboardFormat("WeWork Message");
+                if (fmtWeWork != 0 && IsClipboardFormatAvailable(fmtWeWork)) return true;
+                uint fmtRich = RegisterClipboardFormat("WeChat_RichEdit_Format");
+                if (fmtRich != 0 && IsClipboardFormatAvailable(fmtRich)) return true;
+            } catch { }
+            return false;
+        }
 
         public static void ForceWindowForeground(IntPtr hwnd) {
             if (hwnd == IntPtr.Zero) return;

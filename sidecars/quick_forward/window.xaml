@@ -50,7 +50,7 @@
             <DockPanel Margin="18,15,18,15">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <ToggleButton x:Name="BtnAutoWatch" IsChecked="True" Cursor="Hand" Foreground="{StaticResource Soft}"
-                                  ToolTip="窗口打开时，自动添加其他应用复制的内容。收起窗口后暂停。" AutomationProperties.Name="自动收集剪贴板">
+                                  ToolTip="窗口打开时，仅自动添加企业微信内复制的内容，忽略其他软件的 Ctrl+C。收起或最小化后自动暂停。" AutomationProperties.Name="自动收集企微剪贴板">
                         <ToggleButton.Template>
                             <ControlTemplate TargetType="ToggleButton">
                                 <Border x:Name="hit" Background="Transparent" Padding="7,6" CornerRadius="7" BorderThickness="1">
@@ -276,6 +276,12 @@
                                 </Grid.RowDefinitions>
                                 <DockPanel Margin="13,7,6,6">
                                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <Button x:Name="BtnStripSenders" Style="{StaticResource Action}" ToolTip="一键洗掉发送人与时间戳，只保留正文（可撤销）">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Style="{StaticResource Icon}" Text="&#xE71C;" Margin="0,0,4,0" FontSize="12"/>
+                                                <TextBlock Text="去发送人" FontSize="12"/>
+                                            </StackPanel>
+                                        </Button>
                                         <Button x:Name="BtnAppendClip" Style="{StaticResource Action}" ToolTip="追加剪贴板内容">
                                             <StackPanel Orientation="Horizontal">
                                                 <TextBlock Style="{StaticResource Icon}" Text="&#xE77F;" Margin="0,0,5,0" FontSize="13"/>

@@ -32,6 +32,7 @@ const PROJECTS_DIR = path.join(GEMINI_DIR, "config", "projects");
 const DATA_DIR = path.join(GEMINI_DIR, "antigravity", "plugin_data", "wecom-quick-forward");
 const ATTACHMENTS_DIR = path.join(DATA_DIR, "attachments");
 const PREFS_PATH = path.join(DATA_DIR, "prefs.json");
+const MODELS_CACHE_PATH = path.join(DATA_DIR, "models_cache.json");
 const RUNTIME_PATH = path.join(DATA_DIR, "runtime.json");
 const LOG_PATH = path.join(DATA_DIR, "quick_forward.log");
 const DEFAULT_AGY_EXE = path.join(process.env.LOCALAPPDATA || "", "agy", "bin", "agy.exe");
@@ -69,6 +70,7 @@ const FALLBACK_MODELS = [
 
 let cachedModels = null;
 let cachedModelsAt = 0;
+let fetchingModels = false;
 let uiProcess = null;
 let shuttingDown = false;
 let httpServer = null;
@@ -388,36 +390,51 @@ function loadProjectsCatalog() {
   return { projects, byId };
 }
 
-function fetchModels() {
+function loadDiskCachedModels() {
+  if (cachedModels && cachedModels.length > 2) return cachedModels;
+  const saved = readJsonFile(MODELS_CACHE_PATH, null);
+  if (saved && Array.isArray(saved.models) && saved.models.length > 2) {
+    cachedModels = saved.models;
+    cachedModelsAt = Number(saved.updatedAt) || 0;
+    return cachedModels;
+  }
+  return FALLBACK_MODELS;
+}
+
+function refreshModelsInBackground() {
+  if (fetchingModels) return;
+  if (!fs.existsSync(DEFAULT_AGY_EXE)) return;
   const now = Date.now();
-  if (cachedModels && now - cachedModelsAt < 30 * 60 * 1000) {
-    return Promise.resolve(cachedModels);
-  }
-  if (!fs.existsSync(DEFAULT_AGY_EXE)) {
-    return Promise.resolve(FALLBACK_MODELS);
-  }
-  return new Promise((resolve) => {
-    execFile(DEFAULT_AGY_EXE, ["models"], { timeout: 10000, windowsHide: true }, (err, stdout) => {
-      if (!err && stdout) {
-        const list = [{ id: "", label: "客户端默认" }];
-        const seen = new Set([""]);
-        for (const raw of String(stdout).split(/\r?\n/)) {
-          const parts = raw.trim().split("\t");
-          if (parts.length >= 2 && parts[0] && !seen.has(parts[0])) {
-            seen.add(parts[0]);
-            list.push({ id: parts[0].trim(), label: parts[1].trim() });
-          }
-        }
-        if (list.length > 2) {
-          cachedModels = list;
-          cachedModelsAt = Date.now();
-          resolve(list);
-          return;
+  if (cachedModels && cachedModelsAt && now - cachedModelsAt < 30 * 60 * 1000) return;
+
+  fetchingModels = true;
+  execFile(DEFAULT_AGY_EXE, ["models"], { timeout: 25000, windowsHide: true }, (err, stdout) => {
+    fetchingModels = false;
+    if (!err && stdout) {
+      const list = [{ id: "", label: "客户端默认" }];
+      const seen = new Set([""]);
+      for (const raw of String(stdout).split(/\r?\n/)) {
+        const parts = raw.trim().split("\t");
+        if (parts.length >= 2 && parts[0] && !seen.has(parts[0])) {
+          seen.add(parts[0]);
+          list.push({ id: parts[0].trim(), label: parts[1].trim() });
         }
       }
-      resolve(cachedModels || FALLBACK_MODELS);
-    });
+      if (list.length > 2) {
+        cachedModels = list;
+        cachedModelsAt = Date.now();
+        try {
+          writeJsonAtomic(MODELS_CACHE_PATH, { updatedAt: cachedModelsAt, models: list });
+        } catch (_) {}
+      }
+    }
   });
+}
+
+function getModelsFast() {
+  const list = loadDiskCachedModels();
+  refreshModelsInBackground();
+  return list;
 }
 
 function clipText(str, maxLen) {
@@ -450,7 +467,7 @@ function buildFinalPrompt({ mode, instruction, messagesText, attachments, prefs 
   if (files.length > 0) {
     const fileLines = files.map((f) => "- `" + f + "`");
     parts.push(
-      "### 附带图片/文件（请优先使用 read_file 查看以下本地文件）\n" +
+      "### 附带图片/视频/文件（请优先使用 read_file 查看以下本地文件；若为目录请先列出内容）\n" +
       fileLines.join("\n")
     );
   }
@@ -930,7 +947,7 @@ async function main() {
       const ep = getLiveEndpoint();
       const prefs = loadPrefs();
       const { projects } = loadProjectsCatalog();
-      const models = await fetchModels();
+      const models = getModelsFast();
       const userProjects = projects.filter((p) => !p.isSidecar);
       let defaultProjectId = prefs.lastProjectId;
       if (!defaultProjectId || !projects.some((p) => p.id === defaultProjectId)) {
@@ -1004,6 +1021,7 @@ async function main() {
       startedAt: nowCstFull(),
     });
     log("INFO", "Backend listening on 127.0.0.1:" + boundPort + " | isSidecar=" + IS_SIDECAR);
+    refreshModelsInBackground();
     spawnUiTray();
   });
 

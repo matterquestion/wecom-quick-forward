@@ -137,7 +137,7 @@ $c = @{}
     'PanelNewConv','PanelFollowup','CmbProject','CmbModelNew','TxtCustomTitle','LblTitlePlaceholder',
     'TxtSearchConv','LblSearchPlaceholder','CmbFilterProject','ChkIncludeAuto','BtnRefreshConvs',
     'LstConvs','TxtConvEmpty','TxtSelectedConvInfo','CmbModelFollowup',
-    'DropCard','TxtCaptureStats','BtnAppendClip','BtnAddFile','BtnClearCapture','TxtDropTip',
+    'DropCard','TxtCaptureStats','BtnStripSenders','BtnAppendClip','BtnAddFile','BtnClearCapture','TxtDropTip',
     'TxtMessages','LblMessagesPlaceholder','PanelAttachments',
     'PanelPresets','TxtInstruction','LblInstPlaceholder',
     'BannerBox','TxtBanner','ChkBringFront','TxtShortcutHint','BtnCancel','BtnSend','DropOverlay'
@@ -201,6 +201,7 @@ function Update-CaptureStats {
     $attCount = $script:Attachments.Count
     $c.TxtCaptureStats.Text = if ($blocks -or $attCount) { [string]::Format($script:S.loadedSummary, $blocks, $attCount) } else { '' }
     $c.BtnClearCapture.IsEnabled = [bool]($txt -or $attCount)
+    $c.BtnStripSenders.IsEnabled = -not [string]::IsNullOrWhiteSpace($txt)
     Update-Placeholders
 }
 
@@ -225,7 +226,7 @@ function Update-BodyLayout {
 }
 
 function Sync-ClipboardListenerState {
-    $shouldListen = $script:Win.IsVisible -and $script:AutoWatchEnabled -and -not $script:IsSending -and -not $script:SettingsOpen
+    $shouldListen = $script:Win.IsVisible -and ($script:Win.WindowState -ne 'Minimized') -and $script:AutoWatchEnabled -and -not $script:IsSending -and -not $script:SettingsOpen
     $script:HotkeyWin.SetClipboardWatch($shouldListen) | Out-Null
 }
 
@@ -255,8 +256,21 @@ function Render-Attachments {
         $sp = New-Object System.Windows.Controls.StackPanel
         $sp.Orientation = 'Horizontal'
 
-        $ext = [System.IO.Path]::GetExtension($fp).ToLowerInvariant()
-        if ($ext -in @('.png','.jpg','.jpeg','.gif','.bmp','.webp') -and [System.IO.File]::Exists($fp)) {
+        $isDir = [System.IO.Directory]::Exists($fp)
+        $ext = if ($isDir) { '' } else { [System.IO.Path]::GetExtension($fp).ToLowerInvariant() }
+        $sizeLabel = ''
+        if ($isDir) {
+            $sizeLabel = '文件夹'
+        } elseif ([System.IO.File]::Exists($fp)) {
+            try {
+                $len = (New-Object System.IO.FileInfo($fp)).Length
+                if ($len -ge 1048576) { $sizeLabel = ([Math]::Round($len / 1048576.0, 1)).ToString() + 'MB' }
+                elseif ($len -ge 1024) { $sizeLabel = ([Math]::Round($len / 1024.0, 0)).ToString() + 'KB' }
+                else { $sizeLabel = $len.ToString() + 'B' }
+            } catch {}
+        }
+
+        if (-not $isDir -and $ext -in @('.png','.jpg','.jpeg','.gif','.bmp','.webp') -and [System.IO.File]::Exists($fp)) {
             try {
                 $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
                 $bmp.BeginInit()
@@ -283,10 +297,33 @@ function Render-Attachments {
                 }.GetNewClosure())
                 $sp.Children.Add($imgFrame) | Out-Null
             } catch {}
+        } else {
+            $badgeText = 'FILE'
+            $badgeBg = '#2E3A50'
+            $badgeFg = '#CBD5E1'
+            if ($isDir) { $badgeText = 'DIR'; $badgeBg = '#3B3420'; $badgeFg = '#FDE68A' }
+            elseif ($ext -in @('.mp4','.mov','.mkv','.avi','.webm','.wmv','.flv','.m4v')) { $badgeText = 'VID'; $badgeBg = '#3D2247'; $badgeFg = '#E9D5FF' }
+            elseif ($ext -in @('.mp3','.wav','.m4a','.aac','.ogg','.opus','.flac','.amr')) { $badgeText = 'AUD'; $badgeBg = '#1E3A4C'; $badgeFg = '#BAE6FD' }
+            elseif ($ext -in @('.pdf','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.csv','.md','.txt','.log','.json','.jsonl')) { $badgeText = 'DOC'; $badgeBg = '#1E3A2F'; $badgeFg = '#A7F3D0' }
+            elseif ($ext -in @('.zip','.rar','.7z','.tar','.gz','.tgz')) { $badgeText = 'ZIP'; $badgeBg = '#422C1D'; $badgeFg = '#FDBA74' }
+
+            $badge = New-Object System.Windows.Controls.Border
+            $badge.Background = $bc.ConvertFromString($badgeBg)
+            $badge.CornerRadius = New-Object System.Windows.CornerRadius(4)
+            $badge.Padding = New-Object System.Windows.Thickness(5, 2, 5, 2)
+            $badge.Margin = New-Object System.Windows.Thickness(0, 0, 6, 0)
+            $badge.VerticalAlignment = 'Center'
+            $bt = New-Object System.Windows.Controls.TextBlock
+            $bt.Text = $badgeText
+            $bt.Foreground = $bc.ConvertFromString($badgeFg)
+            $bt.FontSize = 10
+            $bt.FontWeight = 'SemiBold'
+            $badge.Child = $bt
+            $sp.Children.Add($badge) | Out-Null
         }
 
         $tb = New-Object System.Windows.Controls.TextBlock
-        $tb.Text = $fileName
+        $tb.Text = if ($sizeLabel) { $fileName + ' (' + $sizeLabel + ')' } else { $fileName }
         $tb.Foreground = $bc.ConvertFromString('#D4E2FC')
         $tb.FontSize = 11.5
         $tb.MaxWidth = 116
@@ -348,6 +385,7 @@ function Append-SnapshotToDraft([object]$snap) {
     $addedFiles = 0
     $incomingText = if ($snap.Text) { $snap.Text.Trim() } else { '' }
     if ($incomingText) {
+        $incomingText = [WeComQuickForward.WeComMessageCleaner]::CollapseConsecutiveSenders($incomingText)
         $cur = $c.TxtMessages.Text
         if ([string]::IsNullOrWhiteSpace($cur)) {
             $c.TxtMessages.Text = $incomingText
@@ -417,18 +455,52 @@ function Handle-DropData([System.Windows.IDataObject]$dataObj) {
     $addedFiles = 0
     $addedText = 0
 
-    # 1. FileDrop (single or multiple images / files from WeCom or Explorer)
+    # 1. FileDrop (single or multiple images / videos / files / folders from WeCom or Explorer)
     if ($dataObj.GetDataPresent([System.Windows.DataFormats]::FileDrop)) {
         $files = $dataObj.GetData([System.Windows.DataFormats]::FileDrop)
         foreach ($f in @($files)) {
-            if ([System.IO.File]::Exists($f)) {
+            if ([System.IO.File]::Exists($f) -or [System.IO.Directory]::Exists($f)) {
                 $norm = [WeComQuickForward.ClipboardExtractor]::NormalizeAttachedFile($f, $script:AttachDir)
                 if (Add-AttachmentUnique $norm) { $addedFiles += 1 }
             }
         }
     }
 
+    # 1b. FileNameW / FileName / text/uri-list fallback (used by some WeCom file/video drags)
+    foreach ($fnFmt in @('FileNameW', 'FileName')) {
+        if ($dataObj.GetDataPresent($fnFmt)) {
+            try {
+                $fnVal = $dataObj.GetData($fnFmt)
+                foreach ($f in @($fnVal)) {
+                    $fs = [string]$f
+                    if ($fs -and ([System.IO.File]::Exists($fs) -or [System.IO.Directory]::Exists($fs))) {
+                        $norm = [WeComQuickForward.ClipboardExtractor]::NormalizeAttachedFile($fs, $script:AttachDir)
+                        if (Add-AttachmentUnique $norm) { $addedFiles += 1 }
+                    }
+                }
+            } catch {}
+        }
+    }
+    foreach ($uriFmt in @('text/uri-list', 'text/x-moz-url')) {
+        if ($dataObj.GetDataPresent($uriFmt)) {
+            try {
+                $uRaw = $dataObj.GetData($uriFmt)
+                $uStr = ''
+                if ($uRaw -is [System.IO.MemoryStream]) { $uStr = [System.Text.Encoding]::UTF8.GetString($uRaw.ToArray()) }
+                elseif ($uRaw -is [byte[]]) { $uStr = [System.Text.Encoding]::UTF8.GetString($uRaw) }
+                elseif ($uRaw -is [string]) { $uStr = $uRaw }
+                if ($uStr) {
+                    $uPaths = [WeComQuickForward.ClipboardExtractor]::ExtractPathsFromUriList($uStr, $script:AttachDir)
+                    foreach ($p in @($uPaths)) {
+                        if (Add-AttachmentUnique $p) { $addedFiles += 1 }
+                    }
+                }
+            } catch {}
+        }
+    }
+
     # 2. Custom WeCom formats if present in drag payload
+    $weWorkRawBytes = $null
     foreach ($cf in @('WeWork Message', 'WeChat_RichEdit_Format')) {
         if ($dataObj.GetDataPresent($cf)) {
             try {
@@ -438,6 +510,7 @@ function Handle-DropData([System.Windows.IDataObject]$dataObj) {
                 elseif ($raw -is [byte[]]) { $bytes = $raw }
                 elseif ($raw -is [string]) { $bytes = [System.Text.Encoding]::UTF8.GetBytes($raw) }
                 if ($bytes) {
+                    if ($cf -eq 'WeWork Message') { $weWorkRawBytes = $bytes }
                     $paths = [WeComQuickForward.ClipboardExtractor]::ExtractPathsFromRawBytes($bytes, $script:AttachDir)
                     foreach ($p in @($paths)) {
                         if (Add-AttachmentUnique $p) { $addedFiles += 1 }
@@ -510,6 +583,36 @@ function Handle-DropData([System.Windows.IDataObject]$dataObj) {
         $addedFiles += $r.AddedFiles
     }
 
+    # 5. Resolve "[文件: filename.ext]" references inside dropped multi-message WeCom text
+    $missingWeComFiles = New-Object 'System.Collections.Generic.List[string]'
+    if ($plainStr) {
+        try {
+            $existingList = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($ef in $script:Attachments) { $existingList.Add($ef) }
+            $namedResolved = [WeComQuickForward.ClipboardExtractor]::ResolveNamedWeComFiles(
+                $plainStr, $weWorkRawBytes, $existingList, $script:AttachDir, [ref]$missingWeComFiles
+            )
+            foreach ($nf in @($namedResolved)) {
+                if (Add-AttachmentUnique $nf) { $addedFiles += 1 }
+            }
+        } catch {}
+    }
+
+    Write-UiLog ("Drop result: addedText=" + $addedText + " addedFiles=" + $addedFiles + " missingNamed=" + $missingWeComFiles.Count)
+    if ($missingWeComFiles.Count -gt 0) {
+        Render-Attachments
+        Update-Placeholders
+        Flash-DropCard
+        $namesStr = ($missingWeComFiles.ToArray() -join '、')
+        Show-Banner ("消息含企微未下载文件「" + $namesStr + "」：请先在企微里点开下载一次，再拖入或点「添加文件」选择。") $false
+        return
+    }
+    if ($addedFiles -eq 0 -and [WeComQuickForward.ClipboardExtractor]::LooksLikeUndownloadedWeComMedia($weWorkRawBytes, $plainStr)) {
+        Render-Attachments
+        Update-Placeholders
+        Show-Banner $script:S.undownloadedMediaHint $false
+        return
+    }
     if ($addedFiles -gt 0 -or $addedText -gt 0) {
         Render-Attachments
         Update-Placeholders
@@ -1019,6 +1122,12 @@ $c.BtnDismiss.Add_Click({ Show-Banner '' })
 $c.BtnUndo.Add_Click({
     $old = $script:PendingClear
     if ($null -eq $old) { return }
+    if ($old.Mode -eq 'replace') {
+        $c.TxtMessages.Text = [string]$old.Text
+        Update-CaptureStats
+        Show-Banner ''
+        return
+    }
     $current = $c.TxtMessages.Text
     if ($old.Text) {
         $c.TxtMessages.Text = if ($current) { $old.Text + [Environment]::NewLine + '---' + [Environment]::NewLine + $current } else { $old.Text }
@@ -1026,6 +1135,9 @@ $c.BtnUndo.Add_Click({
     foreach ($path in $old.Files) { Add-AttachmentUnique $path | Out-Null }
     Render-Attachments
     Show-Banner ''
+})
+$script:Win.Add_StateChanged({
+    Sync-ClipboardListenerState
 })
 $script:Win.Add_Closing({
     param($s, $e)
@@ -1159,10 +1271,24 @@ $c.BtnPinTop.Add_Click({
     Update-WatchAndPinButtons
 })
 
+$c.BtnStripSenders.Add_Click({
+    $orig = $c.TxtMessages.Text
+    if ([string]::IsNullOrWhiteSpace($orig)) { return }
+    $removed = 0
+    $cleaned = [WeComQuickForward.WeComMessageCleaner]::StripAllSenders($orig, [ref]$removed)
+    if ($removed -le 0) {
+        Show-Banner '未检测到企微发送人与时间行。' $true
+        return
+    }
+    $script:PendingClear = @{ Mode = 'replace'; Text = $orig; Files = @() }
+    $c.TxtMessages.Text = $cleaned
+    Update-CaptureStats
+    Show-Banner ('已洗掉 ' + $removed + ' 条发送人/时间行') $true $true
+})
 $c.BtnAppendClip.Add_Click({ Capture-ClipboardToUi $true })
 $c.BtnSettings.Add_Click({ Open-SettingsDialog })
 $c.BtnClearCapture.Add_Click({
-    $script:PendingClear = @{ Text = $c.TxtMessages.Text; Files = $script:Attachments.ToArray() }
+    $script:PendingClear = @{ Mode = 'clear'; Text = $c.TxtMessages.Text; Files = $script:Attachments.ToArray() }
     $c.TxtMessages.Text = ''
     $script:Attachments.Clear()
     $script:LastClipFingerprint = ''
@@ -1238,9 +1364,11 @@ $script:ClipDebounceTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:ClipDebounceTimer.Interval = [TimeSpan]::FromMilliseconds(180)
 $script:ClipDebounceTimer.Add_Tick({
     $script:ClipDebounceTimer.Stop()
-    if ($script:IsSending -or $script:SettingsOpen -or -not $script:Win.IsVisible -or -not $script:AutoWatchEnabled) { return }
+    if ($script:IsSending -or $script:SettingsOpen -or -not $script:Win.IsVisible -or ($script:Win.WindowState -eq 'Minimized') -or -not $script:AutoWatchEnabled) { return }
     # Ignore copies initiated while user is editing inside our own window
     if ($script:Win.IsActive) { return }
+    # Strictly ignore copies from non-WeCom applications (e.g. IDE, browser, terminal, password managers)
+    if (-not [WeComQuickForward.WindowHelper]::IsClipboardFromWeCom()) { return }
     try {
         $snap = [WeComQuickForward.ClipboardExtractor]::Capture($script:AttachDir)
         if (-not $snap.HasContent) { return }
