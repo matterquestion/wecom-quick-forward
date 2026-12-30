@@ -1,0 +1,57 @@
+{
+  "appTitle": "企微快捷转发 → Antigravity",
+  "trayTooltip": "企微快捷转发 → Antigravity",
+  "menuOpen": "打开转发窗口",
+  "menuAppend": "追加当前剪贴板并打开",
+  "menuSettings": "快捷键与默认指令",
+  "menuOpenAttach": "打开附件缓存目录",
+  "menuOpenLog": "查看运行日志",
+  "menuRefresh": "刷新 Antigravity 连接",
+  "menuExit": "退出托盘",
+  "tipWatchOn": "在其他窗口复制即可自动添加，也可点此输入",
+  "tipWatchOff": "自动收集已关闭，点击输入或粘贴内容",
+  "statusConnected": "Antigravity 已连接",
+  "statusBridge": "Antigravity 已桥接",
+  "statusDisconnected": "未检测到 Antigravity",
+  "btnSendNew": "新建并发送",
+  "btnSendFollowup": "发送追问",
+  "btnSending": "正在发送…",
+  "allProjects": "全部工程",
+  "keepConvModel": "保持会话原模型",
+  "emptyClipboardHint": "窗口已就绪：直接拖入图片/文件/文本，或在左边企微按 Ctrl+C 即可实时收入。",
+  "loadedSummary": "{0} 段文本 · {1} 个附件",
+  "appendNotice": "已添加 {0} 段文字、{1} 个附件",
+  "dropNotice": "已拖入 {0} 段文字、{1} 个附件",
+  "noNewAppend": "剪贴板与当前内容相同，未重复追加",
+  "toastNewOkTitle": "已转发到 Antigravity（新建会话）",
+  "toastFollowupOkTitle": "已原位追问历史会话",
+  "toastHotkeyFailTitle": "全局快捷键注册失败",
+  "toastHotkeyFailBody": "快捷键 {0} 可能已被占用，请换一个组合。",
+  "toastStartedTitle": "企微快捷转发已就绪",
+  "toastStartedBody": "按 {0} 打开转发窗口，支持拖入文件和自动收集复制内容。",
+  "errSelectConv": "请选择要追问的会话",
+  "errEmptyContent": "请先拖入或复制企微消息、截图，或输入补充指令。",
+  "convEmpty": "没有匹配的会话，试试清除搜索或勾选「含巡检」",
+  "convLoading": "正在加载历史会话列表...",
+  "lastUsedTag": "上次",
+  "runningTag": "运行中",
+  "idleTag": "空闲",
+  "presets": [
+    {
+      "label": "排查问题",
+      "text": "请结合日志与代码排查这些企微反馈的问题，给出定位结论和可直接回复对方的说明。"
+    },
+    {
+      "label": "整理需求",
+      "text": "请提炼以上企微对话中的核心诉求、边界条件、待确认项以及下一步执行建议。"
+    },
+    {
+      "label": "总结与回复",
+      "text": "请提炼以上企微对话的核心问题、缺失信息和建议回复话术。"
+    },
+    {
+      "label": "查 Bug 根因",
+      "text": "请结合代码分析以上企微反馈的 Bug 根因、影响范围和修复方案。"
+    }
+  ]
+}

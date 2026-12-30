@@ -1,0 +1,12 @@
+{
+  "name": "wecom-quick-forward",
+  "displayName": "WeCom Quick Forward",
+  "version": "1.0.0",
+  "description": "Zero-approval Windows global hotkey & tray bridge that forwards copied WeCom messages and screenshots directly into Antigravity, supporting both new conversations and native in-place follow-ups on existing conversations.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "检查 WeCom Quick Forward 快捷转发托盘状态和当前快捷键",
+    "把企微快捷转发的快捷键改成 Ctrl+Alt+Q",
+    "查看企微快捷转发插件的日志和最近转发附件"
+  ]
+}

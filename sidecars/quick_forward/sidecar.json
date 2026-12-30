@@ -1,0 +1,10 @@
+{
+  "command": "node",
+  "args": [
+    "server.js",
+    "--managed-sidecar"
+  ],
+  "display_name": "WeCom Quick Forward Tray",
+  "description": "Runs the local Antigravity Quick Forward backend and Windows system tray / global hotkey popup for forwarding copied WeCom messages and screenshots to new or existing conversations.",
+  "restart_policy": "always"
+}
